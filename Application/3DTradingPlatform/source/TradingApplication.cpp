@@ -7,37 +7,75 @@
  *********************************************************************/
 #include "TradingApplication.h"
 
+//Deconstructor that is overriding
+TradingApplication::~TradingApplication() {
+	stopSimulatedFeed();
 
+}
+
+void TradingApplication::startSimulatedFeed() {
+	//First parameter to see if it set to be writiing. False means no written
+	//memory_order_relaxed meaning that producer can safely read the flag while main thread writes it
+	m_stopFeed.store(false, std::memory_order_relaxed);
+
+	// Start simulatedFeedLoop on a new thread, passing this object so the member
+	// function can access the queue and stop flag.
+	m_feedThread = std::thread(&TradingApplication::simulatedFeedLoop, this);
+}
+
+void TradingApplication::stopSimulatedFeed() {
+
+	//True means stop writing
+	m_stopFeed.store(true, std::memory_order_relaxed);
+
+	// A thread can finish and still be joinable; join waits for it and releases its thread handle.
+	if (m_feedThread.joinable()) {
+		m_feedThread.join();
+	}
+}
+
+void TradingApplication::simulatedFeedLoop() {
+	using namespace std::chrono_literals;
+
+	std::uint64_t sequence = 0;
+	double price = 100.00;
+
+	// Load returns the current stop request. Relaxed is enough because the queue
+	// uses its own acquire/release operations to publish market updates.
+	while (!m_stopFeed.load(std::memory_order_relaxed)) {
+		L2OrderUpdate update{};
+		update.price = price;
+		update.quantity = 1.0 + static_cast<double>(sequence % 20);
+		update.timestamp = sequence;
+		update.orderCount = 1;
+		update.side = (sequence % 2 == 0) ? OrderSide::buy : OrderSide::sell;
+
+		if (!m_marketUpdates.push(update)) {
+			++m_droppedUpdates;
+		}
+
+		price += (sequence % 2 == 0) ? 0.01 : -0.01;
+		++sequence;
+
+		std::this_thread::sleep_for(100ms);
+	}
+}
 
 void TradingApplication::onFrameStart(std::uint32_t frameIndex){
 	(void)frameIndex;
 
-	if (m_queueTestRun) {
-		return;
+	L2OrderUpdate update{};	// Receives each queued market update as pop() drains the queue.
+
+	while(m_marketUpdates.pop(update)) {
+
+		m_latestUpdate = update;
+		m_hasLatestUpdate = true;
+
 	}
 
-	m_queueTestRun = true;
+}
 
-	//Creating the queue
-	SPSCQueue<L2OrderUpdate, 8> queue{};
-
-	L2OrderUpdate sent{};	//To send the sample tick into the queue. Push(sent)
-
-	sent.price = 123.45;
-	sent.quantity = 10.0;
-	sent.timestamp = 1;
-	sent.orderCount = 1;
-	sent.side = OrderSide::buy;
-
-	const bool pushed = queue.push(sent);
-	std::cout << "Push suceeeded: " << pushed << '\n';
-
-	L2OrderUpdate received{};	//Where pop copies a tick from the queue Pop(received)
-
-	const bool popped = queue.pop(received);
-	std::cout << "Pop succeeded: " << popped << '\n';
-
-	if (popped) {
-		std::cout << "Received price: " << received.price << '\n';
-	}
+void TradingApplication::run() {
+	startSimulatedFeed();
+	Application::run();
 }
